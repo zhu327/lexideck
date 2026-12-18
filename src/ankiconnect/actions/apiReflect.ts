@@ -14,6 +14,7 @@ export async function apiReflectAction(_ctx: ActionCtx): Promise<ActionResult> {
 				"modelTemplates",
 				"modelStyling",
 				"addNote",
+				"storeMediaFile",
 				"canAddNotes",
 				"canAddNotesWithErrorDetail",
 				"findNotes",

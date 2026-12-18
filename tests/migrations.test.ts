@@ -10,7 +10,15 @@ describe("D1 migrations", () => {
 
 		const names = (result.results ?? []).map((row) => row.name);
 		expect(names).toEqual(
-			expect.arrayContaining(["cards", "decks", "enrichments", "models", "notes", "revlog"]),
+			expect.arrayContaining([
+				"cards",
+				"decks",
+				"enrichments",
+				"media",
+				"models",
+				"notes",
+				"revlog",
+			]),
 		);
 	});
 

@@ -15,6 +15,7 @@ import { modelNamesAction } from "./actions/modelNames";
 import { modelStylingAction } from "./actions/modelStyling";
 import { modelTemplatesAction } from "./actions/modelTemplates";
 import { notesInfoAction } from "./actions/notesInfo";
+import { storeMediaFileAction } from "./actions/storeMediaFile";
 import { versionAction } from "./actions/version";
 
 export interface AnkiDeps {
@@ -42,6 +43,7 @@ const ACTIONS: Record<string, ActionHandler> = {
 	modelTemplates: modelTemplatesAction,
 	modelStyling: modelStylingAction,
 	addNote: addNoteAction,
+	storeMediaFile: storeMediaFileAction,
 	canAddNotes: canAddNotesAction,
 	canAddNotesWithErrorDetail: canAddNotesWithErrorDetailAction,
 	findNotes: findNotesAction,

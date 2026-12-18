@@ -5,6 +5,7 @@ import { getExportSnapshot } from "../src/db/repos/export";
 
 beforeEach(async () => {
 	await env.DB.prepare("DELETE FROM notes").run();
+	await env.DB.prepare("DELETE FROM media").run();
 	await env.DB.prepare("DELETE FROM decks WHERE id LIKE 'export-%'").run();
 	await env.DB.prepare("DELETE FROM models WHERE id LIKE 'export-%'").run();
 });
@@ -179,6 +180,35 @@ describe("getExportSnapshot", () => {
 		const snapshot = await getExportSnapshot(createDbClient(env.DB), "local");
 
 		expect(snapshot.notes.map((note) => note.id)).toEqual(["export-note-local"]);
+	});
+
+	it("includes media referenced by note fields", async () => {
+		const bytes = new Uint8Array([10, 20, 30]);
+		await env.DB.prepare(
+			"INSERT INTO media (id, user_id, filename, content_type, size, data, created_at, updated_at) " +
+				"VALUES (?, 'local', ?, 'image/webp', ?, ?, 1, 1)",
+		)
+			.bind("media-test", "yomitan_dictionary_media_abc.webp", bytes.byteLength, bytes)
+			.run();
+		await insertNote({
+			id: "export-note-media",
+			userId: "local",
+			deckId: "deck-default-local",
+			modelId: "model-basic-local",
+			front: "cat",
+			back: '<img src="yomitan_dictionary_media_abc.webp">',
+		});
+
+		const snapshot = await getExportSnapshot(createDbClient(env.DB), "local");
+
+		expect(snapshot.media).toEqual([
+			{
+				filename: "yomitan_dictionary_media_abc.webp",
+				contentType: "image/webp",
+				size: 3,
+				data: bytes,
+			},
+		]);
 	});
 
 	it("returns an empty note list when there are no notes for the user", async () => {

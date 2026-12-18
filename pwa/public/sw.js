@@ -103,6 +103,12 @@ self.addEventListener("fetch", (event) => {
 		return;
 	}
 
+	// Media files (dictionary images, screenshots) — immutable runtime cache
+	if (url.pathname.startsWith("/media/")) {
+		event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE));
+		return;
+	}
+
 	// Navigation — network-first, offline fallback
 	if (request.mode === "navigate") {
 		event.respondWith(navigationStrategy(request));
@@ -144,8 +150,8 @@ async function navigationStrategy(request) {
 	}
 }
 
-async function staleWhileRevalidate(request) {
-	const cache = await caches.open(CACHE_NAME);
+async function staleWhileRevalidate(request, cacheName = CACHE_NAME) {
+	const cache = await caches.open(cacheName);
 	const cached = await cache.match(request);
 
 	const fetchPromise = fetch(request)

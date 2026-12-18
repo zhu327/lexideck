@@ -6,6 +6,7 @@ import { createDbClient } from "./db/client";
 import type { Env } from "./env";
 import { createExportApp } from "./export/router";
 import { createLlmApp } from "./llm/router";
+import { createMediaApp } from "./media/router";
 import { createNotesApp } from "./notes/router";
 import { createReviewApp } from "./review/router";
 import { createStatsApp } from "./stats/router";
@@ -33,6 +34,7 @@ function buildApp(env: Env): Hono<AppEnv> {
 	app.route("/api", createNotesApp({ db: createDbClient(env.DB) }));
 	app.route("/api", createLlmApp({ db: createDbClient(env.DB) }));
 	app.route("/api/stats", createStatsApp({ db: createDbClient(env.DB) }));
+	app.route("/media", createMediaApp({ db: createDbClient(env.DB) }));
 	app.route("/ankiconnect", createAnkiconnectApp({ db: createDbClient(env.DB) }));
 
 	return app;

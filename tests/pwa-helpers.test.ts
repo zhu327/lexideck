@@ -326,8 +326,31 @@ describe("sanitizeFieldHtml", () => {
 
 	it("strips inline event handler attributes", () => {
 		const out = sanitizeFieldHtml('<img src="x.png" onerror="alert(1)">');
-		expect(out).toBe('<img src="x.png">');
+		expect(out).toBe('<img src="/media/x.png">');
 		expect(sanitizeFieldHtml("<div onclick='x()'>t</div>")).toBe("<div>t</div>");
+	});
+
+	it("rewrites Yomitan dictionary media filenames to /media URLs", () => {
+		const html =
+			'<a href="yomitan_dictionary_media_abc123.webp"><img src="yomitan_dictionary_media_abc123.webp"></a>';
+		expect(sanitizeFieldHtml(html)).toBe(
+			'<a href="/media/yomitan_dictionary_media_abc123.webp"><img src="/media/yomitan_dictionary_media_abc123.webp"></a>',
+		);
+	});
+
+	it("preserves embedded Yomitan dictionary style blocks", () => {
+		const html =
+			'<div class="yomitan-glossary"><style>.yomitan-glossary [data-sc-part="card"]{display:flex}</style><div data-sc-part="card">释义</div></div>';
+		const out = sanitizeFieldHtml(html);
+		expect(out).toContain("</style>");
+		expect(out).toContain('.yomitan-glossary [data-sc-part="card"]{display:flex}');
+		expect(out).toContain('data-sc-part="card"');
+	});
+
+	it("leaves external, data, absolute, and path-like URLs untouched", () => {
+		const html =
+			'<img src="https://example.com/a.webp"><img src="data:image/webp;base64,AA=="><img src="/media/a.webp"><a href="https://example.com/x.png">x</a><img src="nested/a.png">';
+		expect(sanitizeFieldHtml(html)).toBe(html);
 	});
 
 	it("strips javascript: URLs", () => {

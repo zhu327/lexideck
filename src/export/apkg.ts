@@ -91,9 +91,17 @@ export async function generateApkg(
 		createSchema(db);
 		await writeCollection(db, snapshot, Math.floor(now.getTime() / 1000));
 		const collectionBytes = db.export();
+		const mediaMap: Record<string, string> = {};
+		const mediaFiles: Record<string, Uint8Array> = {};
+		for (const [index, media] of (snapshot.media ?? []).entries()) {
+			const key = String(index);
+			mediaMap[key] = media.filename;
+			mediaFiles[key] = media.data;
+		}
 		const bytes = zipSync({
 			"collection.anki2": collectionBytes,
-			media: strToU8("{}"),
+			media: strToU8(JSON.stringify(mediaMap)),
+			...mediaFiles,
 		});
 
 		return {

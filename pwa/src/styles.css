@@ -742,6 +742,44 @@ button:disabled:active {
 	margin-top: 0;
 }
 
+/* ── Yomitan glossary (structured content exported from dictionaries) ──
+   Yomitan exports dictionary CSS as a scoped <style> block inside the note
+   field and inlines the structured-content base styles on each element. Reset
+   LexiDeck's field defaults that would otherwise leak into that markup
+   (pre-wrap whitespace, generic list padding, link underline) and size the
+   glossary for the card so the dictionary's em-based illustrations fit. */
+.yomitan-glossary {
+	white-space: normal;
+	font-size: 15px;
+	line-height: 1.55;
+	letter-spacing: 0;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+.field-value .yomitan-glossary > ol,
+.field-value .yomitan-glossary > ul,
+.card-word .yomitan-glossary > ol,
+.card-word .yomitan-glossary > ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.field-value .yomitan-glossary > ol > li,
+.field-value .yomitan-glossary > ul > li,
+.card-word .yomitan-glossary > ol > li,
+.card-word .yomitan-glossary > ul > li {
+	margin: 0;
+	padding: 0;
+}
+
+.field-value .yomitan-glossary a,
+.card-word .yomitan-glossary a,
+.search-expanded-front .yomitan-glossary a {
+	text-decoration: none;
+}
+
 /* ── Ratings Row — warm segmented action pills ── */
 
 .ratings {

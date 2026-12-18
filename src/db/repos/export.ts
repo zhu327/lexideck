@@ -1,5 +1,6 @@
 import type { DbClient } from "../client";
 import { parseJsonColumn } from "./json";
+import { getReferencedMediaFiles, type MediaRecord } from "./media";
 
 export interface ExportModelSnapshot {
 	id: string;
@@ -25,6 +26,7 @@ export interface ExportNoteSnapshot {
 
 export interface ExportSnapshot {
 	notes: ExportNoteSnapshot[];
+	media?: MediaRecord[];
 }
 
 interface ExportSnapshotRow {
@@ -59,28 +61,30 @@ export async function getExportSnapshot(db: DbClient, userId: string): Promise<E
 		userId,
 	);
 
-	return {
-		notes: rows.map((row) => ({
-			id: row.id,
-			deckId: row.deck_id,
-			deckName: row.deck_name,
-			modelId: row.model_id,
-			model: {
-				id: row.model_id,
-				name: row.model_name,
-				fieldNames: parseJsonColumn<string[]>(row.model_field_names, []),
-				templates: parseJsonColumn<Record<string, { Front: string; Back: string }>>(
-					row.model_templates,
-					{},
-				),
-				css: row.model_css,
-			},
-			fields: parseJsonColumn<Record<string, string>>(row.fields, {}),
-			tags: parseJsonColumn<string[]>(row.tags, []),
-			guid: row.guid,
-			ankiId: row.anki_id ?? null,
-			createdAt: row.created_at,
-			updatedAt: row.updated_at,
-		})),
-	};
+	const notes = rows.map((row) => ({
+		id: row.id,
+		deckId: row.deck_id,
+		deckName: row.deck_name,
+		modelId: row.model_id,
+		model: {
+			id: row.model_id,
+			name: row.model_name,
+			fieldNames: parseJsonColumn<string[]>(row.model_field_names, []),
+			templates: parseJsonColumn<Record<string, { Front: string; Back: string }>>(
+				row.model_templates,
+				{},
+			),
+			css: row.model_css,
+		},
+		fields: parseJsonColumn<Record<string, string>>(row.fields, {}),
+		tags: parseJsonColumn<string[]>(row.tags, []),
+		guid: row.guid,
+		ankiId: row.anki_id ?? null,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+	}));
+
+	const fieldHtml = notes.flatMap((note) => Object.values(note.fields));
+	const media = await getReferencedMediaFiles(db, userId, fieldHtml);
+	return media.length > 0 ? { notes, media } : { notes };
 }

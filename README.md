@@ -14,7 +14,8 @@ LexiDeck 是一个基于 **Cloudflare Workers + D1 + PWA** 的轻量级间隔重
 |------|------|
 | **SRS 引擎** | 基于 [FSRS v5](https://github.com/open-spaced-repetition/ts-fsrs) 算法调度复习，支持 Again / Hard / Good / Easy 四级评分 |
 | **Notes CRUD** | 创建、搜索、编辑、删除笔记；支持多 Deck 与多 Model |
-| **AnkiConnect 兼容 API** | 实现 `addNote`、`findNotes`、`notesInfo`、`deckNames`、`modelNames` 等常用 action，供 Yomitan 直接调用 |
+| **AnkiConnect 兼容 API** | 实现 `addNote`、`storeMediaFile`、`findNotes`、`notesInfo`、`deckNames`、`modelNames` 等常用 action，供 Yomitan 直接调用 |
+| **媒体存储** | 将 Yomitan 词典插画 / 截图存入 D1，通过公开只读路由 `/media/<filename>` 提供长期缓存访问（Yomitan 的媒体文件名为内容哈希） |
 | **LLM 词汇增强** | 调用 LLM（兼容 OpenAI chat/completions 接口）为单词生成：常见错误、高频搭配、词源记忆、文化注释 |
 | **每日限额** | 可配置每日新卡上限与复习上限，支持时区感知的每日重置 |
 | **API Key 鉴权** | 所有 API 通过 Bearer Token 保护；AnkiConnect 端点额外支持 body 内 `key` 字段（Yomitan 专用） |
@@ -26,7 +27,7 @@ LexiDeck 是一个基于 **Cloudflare Workers + D1 + PWA** 的轻量级间隔重
 | 功能 | 说明 |
 |------|------|
 | **Review** | 翻卡 → 评分：点击卡片任意位置翻卡，左右滑动快速评分，滑动时卡片带方向反馈；TTS 发音（可在顶部一键静音自动发音）、Enrichment 增强 |
-| **Search** | 词库中心：搜索与浏览全部笔记、分页加载、标记/取消 Known、底部卡片详情（键盘可操作、Esc 关闭）、导出 `.apkg` |
+| **Search** | 词库中心：搜索与浏览全部笔记、分页加载、标记/取消 Known、底部卡片详情（支持图片与 Yomitan 词典样式、键盘可操作、Esc 关闭）、导出 `.apkg`（包含笔记引用的媒体文件） |
 | **Stats** | 学习统计：今日复习数、连续天数、正确率、总卡片数与状态分布；热力图格子可点按查看当天复习数 |
 | **离线支持** | Service Worker 缓存 + 离线复习队列；离线/恢复联网、同步结果、待同步数量都有全局提示与 Review 标签角标 |
 | **安装与更新** | 支持浏览器「安装应用」引导（iOS 提供添加到主屏幕指引）；检测到新版本时提示手动重载，不会打断正在进行的复习 |
@@ -202,7 +203,7 @@ Basic Model 有两个字段：`Front` 和 `Back`。按如下方式配置映射�
 **Back 字段推荐模板**（在 Yomitan 的字段编辑器中粘贴）：
 
 ```
-{definition}
+{glossary}
 <br>
 {#sentences}<br><i>{sentence}</i>{/sentences}
 <br>
@@ -210,6 +211,8 @@ Basic Model 有两个字段：`Front` 和 `Back`。按如下方式配置映射�
 ```
 
 > 你也可以点击字段旁的 **{…}** 按钮浏览所有可用的 Yomitan 模板变量，根据需要自行调整。
+>
+> **带插画/样式的词典**（structured-content）：Back 字段应使用 `{glossary}`（纯文本的 `{glossary-plain}` 会丢弃样式和图片）。Yomitan 会自动把词典里的图片通过 `storeMediaFile` 上传到后端，并在字段中写入图片文件名；PWA 渲染时会把这些文件名解析到 `/media/` 路由，导出 `.apkg` 时也会自动打包引用的图片。升级后需要执行一次 `wrangler d1 migrations apply` 以创建 `media` 表；升级前创建的旧卡片不含图片数据，需要重新制卡。
 
 #### 推荐的模板变量
 
@@ -217,7 +220,8 @@ Basic Model 有两个字段：`Front` 和 `Back`。按如下方式配置映射�
 |------|------|
 | `{expression}` | 查询的单词/短语 |
 | `{reading}` | 读音（日语假名等） |
-| `{definition}` | 词典释义（包含所有已启用词典的内容） |
+| `{glossary}` | 词典释义（包含所有已启用词典的内容，保留结构化样式和图片引用） |
+| `{glossary-plain}` | 纯文本释义（不含样式与图片） |
 | `{sentence}` | 当前页面中包含该单词的句子（上下文） |
 | `{url}` | 来源页面 URL |
 | `{tags}` | 词典标签 |

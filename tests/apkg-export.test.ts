@@ -91,6 +91,28 @@ describe("generateApkg", () => {
 		expect(strFromU8(entries.media)).toBe("{}");
 	});
 
+	it("includes referenced media files in the APKG media map and zip", async () => {
+		const data = new Uint8Array([1, 2, 3, 4]);
+		const snapshot: ExportSnapshot = {
+			...sampleSnapshot(),
+			media: [
+				{
+					filename: "yomitan_dictionary_media_abc.webp",
+					contentType: "image/webp",
+					size: data.byteLength,
+					data,
+				},
+			],
+		};
+
+		const result = await generateApkg(snapshot, new Date("2026-06-29T12:00:00Z"));
+		const entries = unzipSync(result.bytes);
+		expect(strFromU8(entries.media)).toBe(
+			JSON.stringify({ "0": "yomitan_dictionary_media_abc.webp" }),
+		);
+		expect(Array.from(entries["0"])).toEqual([1, 2, 3, 4]);
+	});
+
 	it("writes notes with original guid, fields, tags, and model id", async () => {
 		const result = await generateApkg(sampleSnapshot());
 		const { db } = await openCollection(result.bytes);

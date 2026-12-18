@@ -151,6 +151,7 @@ describe("ankiconnect new actions", () => {
 			expect(actions).toContain("modelTemplates");
 			expect(actions).toContain("modelStyling");
 			expect(actions).toContain("addNote");
+			expect(actions).toContain("storeMediaFile");
 			expect(actions).toContain("canAddNotes");
 			expect(actions).toContain("canAddNotesWithErrorDetail");
 			expect(actions).toContain("findNotes");
