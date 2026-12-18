@@ -780,6 +780,40 @@ button:disabled:active {
 	text-decoration: none;
 }
 
+/* When the overview wraps the illustration below the senses on a narrow
+   card, center it instead of stranding it against the right edge with an
+   empty column beside it. On phones it becomes a framed plate that fills
+   roughly half the card width. */
+.field-value .yomitan-glossary [data-sc-part="thumb"] {
+	margin-inline: auto;
+}
+
+@media (max-width: 480px) {
+	.field-value .yomitan-glossary [data-sc-part="overview"] {
+		row-gap: 0.85em;
+	}
+
+	.field-value .yomitan-glossary [data-sc-part="thumb"] {
+		flex: 0 0 auto;
+		width: min(58%, 11em);
+		margin: 0 auto;
+	}
+
+	.field-value .yomitan-glossary [data-sc-part="thumb"] > a {
+		/* biome-ignore lint/complexity/noImportantStyles: Yomitan inlines display:inline-block on the exported anchor. */
+		display: block !important;
+		/* biome-ignore lint/complexity/noImportantStyles: Yomitan inlines the 9em thumbnail width on the exported markup. */
+		width: 100% !important;
+		line-height: 0;
+	}
+
+	.field-value .yomitan-glossary [data-sc-part="thumb"] > a > span:first-child {
+		/* biome-ignore lint/complexity/noImportantStyles: Yomitan inlines the 9em image-container width. */
+		width: 100% !important;
+		box-shadow: 0 8px 20px -12px rgba(30, 38, 64, 0.4);
+	}
+}
+
 /* ── Ratings Row — warm segmented action pills ── */
 
 .ratings {
