@@ -17,6 +17,7 @@ describe("D1 migrations", () => {
 				"media",
 				"models",
 				"notes",
+				"review_operations",
 				"revlog",
 			]),
 		);
@@ -77,6 +78,13 @@ describe("D1 migrations", () => {
 			expect(noteRow.anki_id).not.toBeNull();
 			expect(noteRow.anki_id).toBeGreaterThanOrEqual(noteRow.created_at);
 		}
+	});
+
+	it("applies migration 0006: creates idempotent review operation log", async () => {
+		const table = await env.DB.prepare(
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'review_operations'",
+		).first<{ name: string }>();
+		expect(table).not.toBeNull();
 	});
 
 	it("applies migration 0004: adds revlog user/time index", async () => {

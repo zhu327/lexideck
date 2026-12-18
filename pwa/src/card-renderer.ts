@@ -38,9 +38,7 @@ export function buildCardHTML(): string {
 export function renderCardFields(
 	area: HTMLElement,
 	card: ReviewCardView,
-	index: number,
-	offset: number,
-	cardsLength: number,
+	current: number,
 	total: number,
 ): void {
 	const metaEl = area.querySelector(".card-meta");
@@ -55,10 +53,12 @@ export function renderCardFields(
 	const fieldKeys = Object.keys(card.fields);
 	const frontKey = fieldKeys[0] ?? "";
 	setHtml(area, ".card-back", renderFields(card.fields, frontKey));
-	const current = offset - cardsLength + index + 1;
-	const progress = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+	const shownCurrent = Math.max(1, current);
+	const shownTotal = Math.max(total, shownCurrent);
+	const progress =
+		shownTotal > 0 ? Math.min(100, Math.round((shownCurrent / shownTotal) * 100)) : 0;
 	const countEl = area.querySelector(".progress-count");
-	if (countEl instanceof HTMLElement) countEl.textContent = `${current} / ${total}`;
+	if (countEl instanceof HTMLElement) countEl.textContent = `${shownCurrent} / ${shownTotal}`;
 	const fillEl = area.querySelector(".progress-fill");
 	if (fillEl instanceof HTMLElement) fillEl.style.width = `${progress}%`;
 }
@@ -72,8 +72,8 @@ export function showCompletionPage(area: HTMLElement, total: number, onDone: () 
 	area.innerHTML = `
 		<div class="completion" role="status">
 			<div class="emoji" aria-hidden="true">🎉</div>
-			<div class="message">今日完成 ${total} 张！</div>
-			<p class="hint completion-hint">Great work — come back tomorrow for the next batch.</p>
+			<div class="message">Reviewed ${total} card${total === 1 ? "" : "s"} today!</div>
+			<p class="hint completion-hint">Nice work — your ratings are saved. Check back when the next cards are due.</p>
 			<button id="completion-home" class="primary" type="button">Done</button>
 		</div>
 	`;
@@ -144,6 +144,13 @@ export function renderRatings(container: Element | null, onSubmit: (rating: Rati
 export function disableButtons(container: Element | null): void {
 	for (const btn of container?.querySelectorAll("button") ?? []) {
 		if (btn instanceof HTMLButtonElement) btn.disabled = true;
+	}
+}
+
+/** Re-enable rating buttons after a failed submission so the user can retry. */
+export function enableButtons(container: Element | null): void {
+	for (const btn of container?.querySelectorAll("button") ?? []) {
+		if (btn instanceof HTMLButtonElement) btn.disabled = false;
 	}
 }
 

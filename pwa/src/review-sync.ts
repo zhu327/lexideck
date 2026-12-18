@@ -18,6 +18,7 @@ export interface SyncResult {
 
 export interface SyncStatus {
 	pendingCount: number;
+	failedCount: number;
 	lastError?: string;
 }
 
@@ -45,7 +46,11 @@ export async function syncReviewOps(): Promise<SyncResult> {
 				const res = await authFetch("/api/review/submit", {
 					method: "POST",
 					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ cardId: op.cardId, rating: op.rating }),
+					body: JSON.stringify({
+						cardId: op.cardId,
+						rating: op.rating,
+						clientOperationId: op.clientOperationId,
+					}),
 				});
 
 				if (res.ok) {
@@ -83,10 +88,21 @@ export async function syncReviewOps(): Promise<SyncResult> {
 	}
 }
 
+/** Move failed operations back to pending so the next sync attempt retries them. */
+export async function retryFailedOps(): Promise<number> {
+	const allOps = await getAllOps();
+	const failed = allOps.filter((op) => op.syncStatus === "failed");
+	for (const op of failed) {
+		await resetOpToPending(op.clientOperationId);
+	}
+	return failed.length;
+}
+
 export async function getSyncStatus(): Promise<SyncStatus> {
 	const pendingCount = await countPendingOps();
 	const allOps = await getAllOps(); // createdAt-ascending
 	const failed = allOps.filter((op) => op.syncStatus === "failed" && op.lastError);
+	const allFailed = allOps.filter((op) => op.syncStatus === "failed");
 	const lastError = failed.length > 0 ? failed[failed.length - 1].lastError : undefined;
-	return { pendingCount, lastError };
+	return { pendingCount, failedCount: allFailed.length, lastError };
 }

@@ -65,6 +65,101 @@ export function dismissToast(key: string): void {
 	toasts.delete(key);
 }
 
+export interface ConfirmDialogOptions {
+	title: string;
+	message: string;
+	confirmLabel: string;
+	cancelLabel?: string;
+	danger?: boolean;
+}
+
+/**
+ * Accessible confirmation dialog. Returns true only after an explicit confirm.
+ * Used for destructive/destructive-feeling actions (delete note, log out).
+ */
+export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
+	if (typeof document === "undefined" || !document.body) return Promise.resolve(false);
+
+	return new Promise((resolve) => {
+		const opener =
+			typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		const overlay = document.createElement("div");
+		overlay.className = "edit-modal confirm-modal";
+
+		const content = document.createElement("div");
+		content.className = "edit-modal-content confirm-modal-content";
+		content.setAttribute("role", "dialog");
+		content.setAttribute("aria-modal", "true");
+		content.setAttribute("aria-labelledby", "confirm-dialog-title");
+		content.setAttribute("aria-describedby", "confirm-dialog-message");
+
+		const title = document.createElement("h3");
+		title.id = "confirm-dialog-title";
+		title.textContent = options.title;
+		content.appendChild(title);
+
+		const message = document.createElement("p");
+		message.id = "confirm-dialog-message";
+		message.className = "confirm-modal-message";
+		message.textContent = options.message;
+		content.appendChild(message);
+
+		const actions = document.createElement("div");
+		actions.className = "edit-actions confirm-modal-actions";
+
+		const cancelBtn = document.createElement("button");
+		cancelBtn.type = "button";
+		cancelBtn.className = "secondary";
+		cancelBtn.textContent = options.cancelLabel ?? "Cancel";
+
+		const confirmBtn = document.createElement("button");
+		confirmBtn.type = "button";
+		confirmBtn.className = options.danger ? "primary confirm-danger" : "primary";
+		confirmBtn.textContent = options.confirmLabel;
+
+		actions.appendChild(cancelBtn);
+		actions.appendChild(confirmBtn);
+		content.appendChild(actions);
+		overlay.appendChild(content);
+
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (event.key === "Escape") {
+				event.preventDefault();
+				close(false);
+				return;
+			}
+			if (event.key !== "Tab") return;
+			const active = document.activeElement;
+			if (event.shiftKey && active === cancelBtn) {
+				event.preventDefault();
+				confirmBtn.focus();
+			} else if (!event.shiftKey && active === confirmBtn) {
+				event.preventDefault();
+				cancelBtn.focus();
+			}
+		};
+
+		const close = (confirmed: boolean): void => {
+			document.removeEventListener("keydown", onKeyDown, true);
+			overlay.remove();
+			if (opener?.isConnected) opener.focus({ preventScroll: true });
+			resolve(confirmed);
+		};
+
+		overlay.addEventListener("click", (event) => {
+			if (event.target === overlay) close(false);
+		});
+		cancelBtn.addEventListener("click", () => close(false));
+		confirmBtn.addEventListener("click", () => close(true));
+		document.addEventListener("keydown", onKeyDown, true);
+
+		document.body.appendChild(overlay);
+		cancelBtn.focus({ preventScroll: true });
+	});
+}
+
 /**
  * Show a toast. Returns a handle so callers can dismiss it early.
  */

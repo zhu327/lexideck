@@ -11,17 +11,54 @@ type DocLike = {
 };
 
 export function registerShortcuts(bindings: KeyBinding[]): () => void {
-	const doc = (globalThis as unknown as { document: DocLike }).document;
+	const doc = (
+		globalThis as unknown as { document: DocLike & { querySelector?: (s: string) => unknown } }
+	).document;
 
 	function onKeydown(event: unknown) {
-		const ev = event as { key?: string; target?: unknown; preventDefault(): void };
-		const target = ev.target as { tagName?: string; isContentEditable?: boolean } | null;
+		const ev = event as {
+			key?: string;
+			target?: unknown;
+			metaKey?: boolean;
+			ctrlKey?: boolean;
+			altKey?: boolean;
+			preventDefault(): void;
+		};
+		if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+		const target = ev.target as {
+			tagName?: string;
+			isContentEditable?: boolean;
+			closest?: (selector: string) => unknown;
+		} | null;
 		if (target) {
 			const tag = target.tagName;
-			if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) {
+			const interactiveTag =
+				tag === "INPUT" ||
+				tag === "TEXTAREA" ||
+				tag === "SELECT" ||
+				tag === "BUTTON" ||
+				tag === "A" ||
+				tag === "OPTION";
+			if (interactiveTag || target.isContentEditable) return;
+			if (
+				typeof target.closest === "function" &&
+				target.closest(
+					"button, a, input, textarea, select, [contenteditable='true'], [role='dialog']",
+				)
+			) {
 				return;
 			}
 		}
+
+		// Pause review shortcuts entirely while a modal/dialog is open.
+		if (
+			typeof doc.querySelector === "function" &&
+			doc.querySelector('.edit-modal, .confirm-modal, [role="dialog"][aria-modal="true"]')
+		) {
+			return;
+		}
+
 		for (const binding of bindings) {
 			if (ev.key === binding.key) {
 				ev.preventDefault();

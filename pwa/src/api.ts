@@ -1,5 +1,9 @@
 import { buildDueUrl, enrichUnavailableMessage, type Rating } from "./helpers";
-import { addReviewOp, removeCardFromReviewQueue } from "./offline-review";
+import {
+	enqueueReviewOpWithCacheRemoval,
+	generateOperationId,
+	removeCardFromReviewQueue,
+} from "./offline-review";
 
 /* ── API Key Management ────────────────────────────────── */
 
@@ -101,6 +105,13 @@ export async function fetchDue(
 	offset?: number,
 ): Promise<{ cards: ReviewCardView[]; total: number }> {
 	const res = await authFetch(`/api/review/due${buildDueUrl(deckName ?? null, limit, offset)}`);
+	// Older service workers cached this endpoint. A cached due list can contain
+	// cards already reviewed offline, so treat it as a network failure and let
+	// the IndexedDB queue be the single offline source of truth.
+	const servedFrom = res.headers.get("X-Served-From");
+	if (servedFrom === "cache" || servedFrom === "sw-offline") {
+		throw new TypeError("Review cards are unavailable offline");
+	}
 	const body = await expectJson<{ cards: ReviewCardView[]; total?: number }>(res);
 	return { cards: body.cards, total: body.total ?? body.cards.length };
 }
@@ -128,9 +139,20 @@ export class ReviewSubmitError extends Error {
 	}
 }
 
-async function tryQueueOp(cardId: string, rating: Rating, scope: string): Promise<boolean> {
+async function tryQueueOp(
+	cardId: string,
+	rating: Rating,
+	scope: string,
+	clientOperationId: string,
+): Promise<boolean> {
 	try {
-		await addReviewOp({ cardId, rating, createdAt: Date.now(), scope });
+		await enqueueReviewOpWithCacheRemoval({
+			clientOperationId,
+			cardId,
+			rating,
+			createdAt: Date.now(),
+			scope,
+		});
 		return true;
 	} catch {
 		// IDB unavailable — op lost, caller must treat as failure
@@ -157,21 +179,28 @@ export async function submitReview(
 	cardId: string,
 	rating: Rating,
 	scope: string,
+	options: { clientOperationId?: string } = {},
 ): Promise<SubmitResult> {
+	// The same operation ID is used for the first request and every replay, so
+	// a lost response can be retried without scheduling the card twice.
+	const clientOperationId = options.clientOperationId ?? generateOperationId();
 	let res: Response;
 	try {
 		res = await authFetch("/api/review/submit", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ cardId, rating }),
+			body: JSON.stringify({ cardId, rating, clientOperationId }),
 		});
 	} catch (err) {
 		if (err instanceof TypeError || !navigator.onLine) {
-			const queued = await tryQueueOp(cardId, rating, scope);
+			const queued = await tryQueueOp(cardId, rating, scope, clientOperationId);
 			if (!queued) {
-				throw new ReviewSubmitError("offline-storage", "无法离线保存，评分未提交", undefined);
+				throw new ReviewSubmitError(
+					"offline-storage",
+					"Couldn't save this rating offline. It was not recorded — check browser storage and try again.",
+					undefined,
+				);
 			}
-			await removeCardFromReviewQueue(scope, cardId);
 			await tryRegisterBackgroundSync();
 			return { due: Date.now() + 60_000, queued: true, queuedReason: "offline" };
 		}
@@ -179,21 +208,32 @@ export async function submitReview(
 	}
 
 	if (res.status >= 500 && res.status <= 599) {
-		const queued = await tryQueueOp(cardId, rating, scope);
+		const queued = await tryQueueOp(cardId, rating, scope, clientOperationId);
 		if (!queued) {
-			throw new ReviewSubmitError("offline-storage", "无法离线保存，评分未提交", undefined);
+			throw new ReviewSubmitError(
+				"offline-storage",
+				"Couldn't save this rating offline. It was not recorded — check browser storage and try again.",
+				undefined,
+			);
 		}
-		await removeCardFromReviewQueue(scope, cardId);
 		await tryRegisterBackgroundSync();
 		return { due: Date.now() + 60_000, queued: true, queuedReason: "server-error" };
 	}
 
 	if (res.status === 401 || res.status === 403) {
-		throw new ReviewSubmitError("auth", "Authentication failed", res.status);
+		throw new ReviewSubmitError(
+			"auth",
+			"Authentication failed — log out and reconnect with a valid API key.",
+			res.status,
+		);
 	}
 
 	if (res.status === 400) {
-		throw new ReviewSubmitError("client", "Invalid request", res.status);
+		throw new ReviewSubmitError(
+			"client",
+			"Invalid request — refresh this card and try again.",
+			res.status,
+		);
 	}
 
 	if (res.status === 404 || res.status === 409) {
@@ -209,6 +249,13 @@ export async function submitReview(
 	}
 
 	const body = (await res.json()) as { due: number };
+	try {
+		// Keep the offline queue current when a rating succeeds online, so
+		// reloading offline later cannot show this card again today.
+		await removeCardFromReviewQueue(scope, cardId);
+	} catch {
+		// IndexedDB unavailable/full — the online result is still authoritative.
+	}
 	return { due: body.due };
 }
 

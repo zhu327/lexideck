@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../pwa/src/api", () => ({
 	fetchDue: vi.fn(),
@@ -9,6 +9,7 @@ vi.mock("../pwa/src/api", () => ({
 vi.mock("../pwa/src/offline-review", () => ({
 	saveReviewQueue: vi.fn(),
 	getReviewQueue: vi.fn(),
+	getPendingOps: vi.fn(),
 	appendReviewQueueCards: vi.fn(),
 	todayServiceDate: vi.fn(() => "2026-06-29"),
 	scopeForDeck: vi.fn((deck: string | null) => (deck ? `deck:${deck}` : "all")),
@@ -33,9 +34,15 @@ function makeCard(overrides: Record<string, unknown> = {}) {
 // ─── Tests ────────────────────────────────────────────────────────
 
 describe("review-session", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		vi.resetModules();
 		vi.clearAllMocks();
+		const { getPendingOps } = await import("../pwa/src/offline-review");
+		vi.mocked(getPendingOps).mockResolvedValue([]);
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
 	});
 
 	// --- Scope computation ---
@@ -76,7 +83,8 @@ describe("review-session", () => {
 
 		expect(session.cards).toEqual(cards);
 		expect(session.total).toBe(10);
-		expect(session.offset).toBe(2);
+		expect(session.reviewedCount).toBe(0);
+		expect([...session.seenCardIds]).toEqual(["card-1", "card-2"]);
 		expect(session.offlineCached).toBe(false);
 
 		expect(saveReviewQueue).toHaveBeenCalledOnce();
@@ -100,8 +108,9 @@ describe("review-session", () => {
 		vi.mocked(appendReviewQueueCards).mockResolvedValue(undefined);
 
 		const session = createSession("Japanese");
-		session.offset = 5;
+		session.reviewedCount = 5;
 		session.cards = [makeCard()];
+		session.seenCardIds.add("card-1");
 		session.total = 15;
 
 		const result = await loadNextBatch(session);
@@ -109,7 +118,7 @@ describe("review-session", () => {
 		expect(result).toEqual(nextCards);
 		expect(session.cards).toEqual(nextCards);
 		expect(session.total).toBe(15);
-		expect(session.offset).toBe(6);
+		expect(session.seenCardIds.has("card-3")).toBe(true);
 
 		expect(appendReviewQueueCards).toHaveBeenCalledOnce();
 		expect(appendReviewQueueCards).toHaveBeenCalledWith("deck:Japanese", nextCards, 15);
@@ -139,7 +148,7 @@ describe("review-session", () => {
 
 		expect(session.cards).toEqual(cachedCards);
 		expect(session.total).toBe(5);
-		expect(session.offset).toBe(2);
+		expect(session.reviewedCount).toBe(0);
 		expect(session.offlineCached).toBe(true);
 	});
 
@@ -203,20 +212,74 @@ describe("review-session", () => {
 		expect(session.offlineCached).toBe(false);
 	});
 
-	// --- loadNextBatch offline → returns null ---
+	// --- loadNextBatch network failure → explicit error (not completion) ---
 
-	it("loadNextBatch: fetchDue throws → returns null", async () => {
+	it("loadNextBatch: fetchDue throws → rejects with ReviewBatchError instead of claiming completion", async () => {
 		const { fetchDue } = await import("../pwa/src/api");
-		const { createSession, loadNextBatch } = await import("../pwa/src/review-session");
+		const { createSession, loadNextBatch, ReviewBatchError } = await import(
+			"../pwa/src/review-session"
+		);
 
 		vi.mocked(fetchDue).mockRejectedValue(new TypeError("Failed to fetch"));
+		vi.stubGlobal("navigator", { onLine: true });
 
 		const session = createSession(null);
-		session.offset = 5;
+		session.reviewedCount = 5;
 		session.cards = [makeCard()];
 
+		await expect(loadNextBatch(session)).rejects.toBeInstanceOf(ReviewBatchError);
+	});
+
+	it("loadNextBatch: scans from offset 0 and skips seen/pending cards so a changed due list never skips cards", async () => {
+		const { fetchDue } = await import("../pwa/src/api");
+		const { getPendingOps } = await import("../pwa/src/offline-review");
+		const { createSession, loadNextBatch } = await import("../pwa/src/review-session");
+
+		vi.mocked(getPendingOps).mockResolvedValue([
+			{
+				clientOperationId: "op-pending",
+				cardId: "card-pending",
+				rating: 3,
+				createdAt: 1,
+				scope: "all",
+				syncStatus: "pending",
+			},
+		]);
+		vi.mocked(fetchDue)
+			.mockResolvedValueOnce({
+				cards: [makeCard({ cardId: "card-seen" }), makeCard({ cardId: "card-pending" })],
+				total: 3,
+			})
+			.mockResolvedValueOnce({
+				cards: [makeCard({ cardId: "card-new" })],
+				total: 3,
+			});
+
+		const session = createSession(null);
+		session.reviewedCount = 1;
+		session.cards = [makeCard({ cardId: "card-seen" })];
+		session.seenCardIds.add("card-seen");
+
 		const result = await loadNextBatch(session);
-		expect(result).toBeNull();
+
+		expect(result?.map((card) => card.cardId)).toEqual(["card-new"]);
+		expect(vi.mocked(fetchDue).mock.calls[0][2]).toBe(0);
+		expect(vi.mocked(fetchDue).mock.calls[1][2]).toBe(2);
+	});
+
+	it("loadNextBatch: offline with no uncached cards rejects instead of showing completion", async () => {
+		const { getReviewQueue } = await import("../pwa/src/offline-review");
+		const { createSession, loadNextBatch, ReviewBatchError } = await import(
+			"../pwa/src/review-session"
+		);
+		vi.stubGlobal("navigator", { onLine: false });
+		vi.mocked(getReviewQueue).mockResolvedValue(null);
+
+		const session = createSession(null);
+		session.cards = [makeCard()];
+		session.seenCardIds.add("card-1");
+
+		await expect(loadNextBatch(session)).rejects.toBeInstanceOf(ReviewBatchError);
 	});
 
 	// --- loadNextBatch with no more cards ---
@@ -229,7 +292,6 @@ describe("review-session", () => {
 		vi.mocked(fetchDue).mockResolvedValue({ cards: [], total: 5 });
 
 		const session = createSession(null);
-		session.offset = 5;
 
 		const result = await loadNextBatch(session);
 		expect(result).toBeNull();

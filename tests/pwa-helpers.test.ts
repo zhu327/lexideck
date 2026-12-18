@@ -119,6 +119,7 @@ describe("registerShortcuts", () => {
 	let mockDocument: {
 		addEventListener: ReturnType<typeof vi.fn>;
 		removeEventListener: ReturnType<typeof vi.fn>;
+		querySelector: ReturnType<typeof vi.fn>;
 	};
 
 	beforeEach(() => {
@@ -130,6 +131,7 @@ describe("registerShortcuts", () => {
 			removeEventListener: vi.fn((_type: string, listener: Listener) => {
 				listeners = listeners.filter((l) => l !== listener);
 			}),
+			querySelector: vi.fn(() => null),
 		};
 		vi.stubGlobal("document", mockDocument);
 	});
@@ -209,6 +211,40 @@ describe("registerShortcuts", () => {
 		registerShortcuts([{ key: " ", handler }]);
 
 		fireKeydown(" ", { tagName: "DIV", isContentEditable: true });
+		expect(handler).not.toHaveBeenCalled();
+	});
+
+	it("ignores events from buttons and selects so normal controls keep their behavior", async () => {
+		const { registerShortcuts } = await import("../pwa/src/keyboard");
+		const handler = vi.fn();
+		registerShortcuts([{ key: "Enter", handler }]);
+
+		fireKeydown("Enter", { tagName: "BUTTON", isContentEditable: false });
+		fireKeydown("Enter", { tagName: "SELECT", isContentEditable: false });
+		expect(handler).not.toHaveBeenCalled();
+	});
+
+	it("pauses shortcuts while a modal dialog is open", async () => {
+		mockDocument.querySelector.mockReturnValue({});
+		const { registerShortcuts } = await import("../pwa/src/keyboard");
+		const handler = vi.fn();
+		registerShortcuts([{ key: "1", handler }]);
+
+		fireKeydown("1");
+		expect(handler).not.toHaveBeenCalled();
+	});
+
+	it("ignores shortcuts with Ctrl/Alt/Meta modifiers", async () => {
+		const { registerShortcuts } = await import("../pwa/src/keyboard");
+		const handler = vi.fn();
+		registerShortcuts([{ key: "1", handler }]);
+		const event = {
+			key: "1",
+			target: { tagName: "DIV", isContentEditable: false },
+			ctrlKey: true,
+			preventDefault: vi.fn(),
+		};
+		for (const listener of [...listeners]) listener(event);
 		expect(handler).not.toHaveBeenCalled();
 	});
 

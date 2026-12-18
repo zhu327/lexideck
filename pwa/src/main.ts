@@ -10,7 +10,7 @@ import { cleanupSearch, renderSearch } from "./search";
 import { closeNoteSheet } from "./search-card-actions";
 import { renderStats } from "./stats";
 import { isAutoSpeakEnabled, setAutoSpeakEnabled } from "./tts";
-import { dismissToast, showToast } from "./ui";
+import { confirmDialog, dismissToast, showToast } from "./ui";
 
 /* ── Setup Screen ─────────────────────────────────────── */
 
@@ -95,9 +95,12 @@ function bootApp(app: HTMLElement): void {
 	<header>
 		<h1>Anki Vocab</h1>
 		<div class="header-controls">
-			<select id="deck-selector" aria-label="Filter by deck">
-				<option value="">All Decks</option>
-			</select>
+			<label class="deck-filter" for="deck-selector">
+				<span class="visually-hidden">Review deck filter</span>
+				<select id="deck-selector" aria-label="Review deck filter" title="Filters the Review tab only">
+					<option value="">All Decks</option>
+				</select>
+			</label>
 			<button id="tts-toggle" class="icon-btn" type="button" aria-pressed="true" title="Auto-pronounce on flip">🔊</button>
 			<button id="install-btn" class="secondary install-btn" type="button" hidden>Install</button>
 			<button id="logout-btn" class="secondary" type="button" title="Disconnect this device">Log out</button>
@@ -149,9 +152,10 @@ function bootApp(app: HTMLElement): void {
 	async function refreshPendingBadge(): Promise<void> {
 		if (!(syncBadge instanceof HTMLElement)) return;
 		try {
-			const { pendingCount } = await getSyncStatus();
-			syncBadge.textContent = pendingCount > 9 ? "9+" : String(pendingCount);
-			syncBadge.hidden = pendingCount === 0;
+			const { pendingCount, failedCount } = await getSyncStatus();
+			const unresolved = pendingCount + failedCount;
+			syncBadge.textContent = unresolved > 9 ? "9+" : String(unresolved);
+			syncBadge.hidden = unresolved === 0;
 		} catch {
 			// IndexedDB unavailable — there is no queue to show.
 		}
@@ -178,6 +182,16 @@ function bootApp(app: HTMLElement): void {
 						},
 					},
 				});
+			} else if (result.failed > 0) {
+				showToast({
+					key: "sync-failed",
+					tone: "warning",
+					duration: null,
+					message: `${result.failed} review${
+						result.failed === 1 ? "" : "s"
+					} couldn't sync. Open Review to retry.`,
+				});
+				if (reason === "online") dismissToast("connectivity");
 			} else if (result.synced > 0) {
 				const label = `Synced ${result.synced} review${result.synced === 1 ? "" : "s"}`;
 				if (reason === "online") {
@@ -256,18 +270,41 @@ function bootApp(app: HTMLElement): void {
 	const deckSelector = document.getElementById("deck-selector") as HTMLSelectElement | null;
 	if (deckSelector) {
 		const saved = localStorage.getItem("selectedDeck") || "";
+		const addDeckOption = (value: string, label: string): void => {
+			const opt = document.createElement("option");
+			opt.value = value;
+			opt.textContent = label;
+			deckSelector.appendChild(opt);
+		};
+		const resetDeckOptions = (): void => {
+			deckSelector.innerHTML = '<option value="">All Decks</option>';
+		};
+		if (saved) {
+			// Keep the saved value represented even if the deck request is slow or fails.
+			addDeckOption(saved, saved);
+			deckSelector.value = saved;
+		}
 		fetchDeckNames()
 			.then((decks) => {
-				for (const deck of decks) {
-					const opt = document.createElement("option");
-					opt.value = deck;
-					opt.textContent = deck;
-					deckSelector.appendChild(opt);
+				resetDeckOptions();
+				for (const deck of decks) addDeckOption(deck, deck);
+				if (saved && !decks.includes(saved)) {
+					localStorage.removeItem("selectedDeck");
+					invalidateDueTotalCache();
+					deckSelector.value = "";
+					showToast({
+						key: "deck-unavailable",
+						tone: "warning",
+						message: `Saved deck “${saved}” is unavailable. Showing All Decks.`,
+					});
+					route();
+					return;
 				}
 				deckSelector.value = saved;
 			})
 			.catch(() => {
-				// Deck list unavailable; selector stays on "All Decks"
+				// Keep the saved selection visible; Review continues using it.
+				deckSelector.value = saved;
 			});
 
 		deckSelector.addEventListener("change", () => {
@@ -316,7 +353,34 @@ function bootApp(app: HTMLElement): void {
 
 	const logoutBtn = document.getElementById("logout-btn");
 	if (logoutBtn instanceof HTMLButtonElement) {
-		logoutBtn.addEventListener("click", () => {
+		let logoutPending = false;
+		logoutBtn.addEventListener("click", async () => {
+			if (logoutPending) return;
+			logoutPending = true;
+			let pendingCount = 0;
+			let failedCount = 0;
+			let storageUnavailable = false;
+			try {
+				const status = await getSyncStatus();
+				pendingCount = status.pendingCount;
+				failedCount = status.failedCount;
+			} catch {
+				storageUnavailable = true;
+			}
+
+			const unresolved = pendingCount + failedCount;
+			const syncSummary = storageUnavailable
+				? "Local sync status is unavailable."
+				: unresolved > 0
+					? `${unresolved} review${unresolved === 1 ? "" : "s"} haven't synced yet. Logging out pauses sync.`
+					: "No reviews are waiting to sync.";
+			const confirmed = await confirmDialog({
+				title: "Log out of this device?",
+				message: `${syncSummary}\n\nYour API key will be removed. Downloaded cards and local review data stay on this device until browser data is cleared.`,
+				confirmLabel: "Log out",
+			});
+			logoutPending = false;
+			if (!confirmed) return;
 			clearApiKey();
 			dismissToast(OFFLINE_TOAST_KEY);
 			location.reload();
@@ -349,8 +413,10 @@ function bootApp(app: HTMLElement): void {
 	};
 
 	const route = (): void => {
-		const hash = window.location.hash.replace(/^#/, "") || "review";
-		const title = ROUTE_TITLES[hash] ?? ROUTE_TITLES.review;
+		const rawHash = window.location.hash.replace(/^#/, "") || "review";
+		const hash = ROUTE_TITLES[rawHash] ? rawHash : "review";
+		const title = ROUTE_TITLES[hash];
+		document.body.dataset.route = hash;
 
 		// Highlight active tab and expose the state to assistive tech.
 		const nav = document.getElementById("main-nav");

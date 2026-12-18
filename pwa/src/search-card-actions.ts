@@ -13,14 +13,11 @@ import { escapeHtml, sanitizeFieldHtml } from "./dom";
 import { renderFields } from "./fields";
 import { errorMessage } from "./helpers";
 import { speak } from "./tts";
-import { showToast } from "./ui";
+import { confirmDialog, showToast } from "./ui";
 
 let expandedNoteId: string | null = null;
 let sheetKeyHandler: ((event: KeyboardEvent) => void) | null = null;
 let sheetOpener: HTMLElement | null = null;
-
-/** Cancel the "tap again to delete" armed state for a delete button. */
-const pendingDeleteResets = new WeakMap<HTMLButtonElement, () => void>();
 
 export interface AttachCardActionsOptions {
 	/** Called after a note is successfully deleted from the server and DOM. */
@@ -44,7 +41,8 @@ export function attachCardActions(
 			if (expandedNoteId === row.dataset.noteId) {
 				closeNoteSheet();
 			} else {
-				await openNoteSheet(results, row.dataset.noteId, noteCache, onClick);
+				const trigger = row.querySelector(".search-front") as HTMLElement | null;
+				await openNoteSheet(results, row.dataset.noteId, noteCache, onClick, trigger ?? undefined);
 			}
 			return;
 		}
@@ -57,7 +55,7 @@ export function attachCardActions(
 			const noteId = row?.dataset.noteId;
 			if (!noteId) return;
 			if (expandedNoteId === noteId) closeNoteSheet();
-			else await openNoteSheet(results, noteId, noteCache, onClick);
+			else await openNoteSheet(results, noteId, noteCache, onClick, btn);
 		} else if (btn.classList.contains("search-sheet-close")) {
 			closeNoteSheet();
 		} else if (btn.classList.contains("search-sheet-prev")) {
@@ -87,7 +85,8 @@ export function attachCardActions(
 		const row = target.closest(".search-row") as HTMLElement | null;
 		if (!row?.dataset.noteId) return;
 		event.preventDefault();
-		void openNoteSheet(results, row.dataset.noteId, noteCache, onClick);
+		const trigger = row.querySelector(".search-front") as HTMLElement | null;
+		void openNoteSheet(results, row.dataset.noteId, noteCache, onClick, trigger ?? row);
 	};
 	results.addEventListener("keydown", onKeyDown);
 
@@ -155,28 +154,15 @@ async function handleDelete(
 	const noteId = row.dataset.noteId;
 	if (!noteId) return;
 
-	// Two-step confirmation instead of a blocking window.confirm(): the first
-	// tap arms the button for ~3s, the second deletes.
-	if (btn.dataset.confirm !== "true") {
-		const reset = (): void => {
-			pendingDeleteResets.delete(btn);
-			delete btn.dataset.confirm;
-			btn.classList.remove("confirming");
-			btn.textContent = "×";
-			btn.title = "Delete";
-			btn.setAttribute("aria-label", "Delete note");
-		};
-		pendingDeleteResets.set(btn, reset);
-		btn.dataset.confirm = "true";
-		btn.classList.add("confirming");
-		btn.textContent = "Delete?";
-		btn.title = "Tap again to delete";
-		btn.setAttribute("aria-label", "Confirm delete");
-		setTimeout(reset, 3200);
-		return;
-	}
+	const confirmed = await confirmDialog({
+		title: "Delete this note?",
+		message:
+			"This permanently removes the note, its cards, saved enrichment, and review history. Review progress is not included in .apkg exports.",
+		confirmLabel: "Delete permanently",
+		danger: true,
+	});
+	if (!confirmed) return;
 
-	pendingDeleteResets.get(btn)?.();
 	btn.disabled = true;
 	try {
 		await deleteNote(noteId);
@@ -184,7 +170,7 @@ async function handleDelete(
 		noteCache.delete(noteId);
 		if (expandedNoteId === noteId) closeNoteSheet();
 		onDeleted?.();
-		showToast({ tone: "success", message: "Note deleted." });
+		showToast({ tone: "success", message: "Note and its review history deleted." });
 	} catch (err) {
 		btn.disabled = false;
 		showToast({ tone: "error", message: `Delete failed: ${errorMessage(err)}` });
@@ -241,11 +227,13 @@ async function openNoteSheet(
 	noteId: string,
 	noteCache: Map<string, NoteSearchResult>,
 	onClick: (e: Event) => Promise<void>,
+	trigger?: HTMLElement,
 ): Promise<void> {
-	// Remember which row opened the sheet so focus can be restored on close.
+	// Remember the actual focusable control that opened the sheet so focus can
+	// be restored to it on close.
+	const row = results.querySelector(`.search-row[data-note-id="${noteId}"]`) as HTMLElement | null;
 	const opener =
-		(results.querySelector(`.search-row[data-note-id="${noteId}"]`) as HTMLElement | null) ??
-		sheetOpener;
+		trigger ?? (row?.querySelector(".search-front") as HTMLElement | null) ?? row ?? sheetOpener;
 	closeNoteSheet();
 	sheetOpener = opener;
 
@@ -261,6 +249,7 @@ async function openNoteSheet(
 	sheet.dataset.noteId = noteId;
 	sheet.setAttribute("role", "dialog");
 	sheet.setAttribute("aria-modal", "true");
+	sheet.setAttribute("aria-label", "Note details");
 	sheet.addEventListener("click", onClick);
 
 	const frontKey = Object.keys(note.fields)[0] ?? "";
@@ -274,6 +263,7 @@ async function openNoteSheet(
 	grabber.setAttribute("aria-hidden", "true");
 	const nav = document.createElement("div");
 	nav.className = "search-sheet-nav";
+	nav.setAttribute("role", "group");
 	nav.setAttribute("aria-label", "Navigate search results");
 	header.appendChild(grabber);
 	header.appendChild(nav);
@@ -297,6 +287,7 @@ async function openNoteSheet(
 	closeBtn.type = "button";
 	closeBtn.className = "search-sheet-close secondary";
 	closeBtn.textContent = "×";
+	closeBtn.setAttribute("aria-label", "Close note details");
 
 	nav.appendChild(prevBtn);
 	nav.appendChild(position);

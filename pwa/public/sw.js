@@ -8,7 +8,9 @@
 // sw.js content, so any asset change automatically produces a new cache name.
 // In dev the placeholder string stays as a stable literal.
 const CACHE_NAME = "anki-vocab-__SW_CACHE_VERSION__";
-const RUNTIME_CACHE = "anki-vocab-runtime";
+// Tie the runtime cache to the app version so upgrades purge stale API/media
+// responses (including cached due lists from older workers).
+const RUNTIME_CACHE = `${CACHE_NAME}-runtime`;
 const SYNC_TAG_REVIEWS = "sync-reviews";
 const PERIODIC_TAG_CHECK = "periodic-check";
 
@@ -32,7 +34,6 @@ const PRECACHE_URLS = [];
 /* ── Cached API paths (GET requests only) ─────────────── */
 
 const CACHED_API_PATHS = [
-	"/api/review/due",
 	"/api/review/familiar",
 	"/api/review/quiz",
 	"/api/stats/summary",
@@ -91,6 +92,13 @@ self.addEventListener("fetch", (event) => {
 
 	// Only handle same-origin requests
 	if (url.origin !== self.location.origin) return;
+
+	// The due list is intentionally never cached here: IndexedDB owns the offline
+	// review queue, and a stale HTTP copy could reintroduce already-rated cards.
+	if (url.pathname.startsWith("/api/review/due")) {
+		event.respondWith(fetch(request));
+		return;
+	}
 
 	// API GET requests — network-first, cache fallback
 	if (url.pathname.startsWith("/api/")) {

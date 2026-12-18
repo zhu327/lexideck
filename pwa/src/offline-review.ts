@@ -28,7 +28,7 @@ export const OFFLINE_DB_VERSION = 2;
 
 // ── UUID Generation ────────────────────────────────────────────────
 
-function generateId(): string {
+export function generateOperationId(): string {
 	if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
 		return crypto.randomUUID();
 	}
@@ -103,6 +103,27 @@ function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
+/** Wait for the IndexedDB transaction to commit, not just for the request. */
+function waitForTransaction(tx: IDBTransaction): Promise<void> {
+	if (typeof tx.addEventListener !== "function") return Promise.resolve();
+	const promise = new Promise<void>((resolve, reject) => {
+		tx.addEventListener("complete", () => resolve(), { once: true });
+		tx.addEventListener(
+			"abort",
+			() => reject(tx.error ?? new Error("IndexedDB transaction aborted")),
+			{ once: true },
+		);
+		tx.addEventListener(
+			"error",
+			() => reject(tx.error ?? new Error("IndexedDB transaction failed")),
+			{ once: true },
+		);
+	});
+	// Avoid an unhandled rejection if a request fails before we await the tx.
+	void promise.catch(() => {});
+	return promise;
+}
+
 // ── Op Log Functions ───────────────────────────────────────────────
 
 export async function addReviewOp(
@@ -112,7 +133,7 @@ export async function addReviewOp(
 ): Promise<QueuedReviewOp> {
 	const db = await getDb();
 	const full: QueuedReviewOp = {
-		clientOperationId: op.clientOperationId ?? generateId(),
+		clientOperationId: op.clientOperationId ?? generateOperationId(),
 		cardId: op.cardId,
 		rating: op.rating,
 		createdAt: op.createdAt,
@@ -120,7 +141,43 @@ export async function addReviewOp(
 		syncStatus: "pending",
 	};
 	const tx = db.transaction("reviewOps", "readwrite");
+	const committed = waitForTransaction(tx);
 	await idbRequest(tx.objectStore("reviewOps").put(full));
+	await committed;
+	return full;
+}
+
+/**
+ * Persist an offline review and remove the card from the cached queue in one
+ * transaction. Resolves only after IndexedDB commits the transaction.
+ */
+export async function enqueueReviewOpWithCacheRemoval(input: {
+	clientOperationId: string;
+	cardId: string;
+	rating: Rating;
+	createdAt: number;
+	scope: string;
+}): Promise<QueuedReviewOp> {
+	const db = await getDb();
+	const full: QueuedReviewOp = {
+		...input,
+		syncStatus: "pending",
+	};
+	const tx = db.transaction(["reviewOps", "reviewQueues"], "readwrite");
+	const committed = waitForTransaction(tx);
+	await idbRequest(tx.objectStore("reviewOps").put(full));
+	const queues = tx.objectStore("reviewQueues");
+	const existing = (await idbRequest(queues.get(input.scope))) as CachedReviewQueue | undefined;
+	if (existing) {
+		await idbRequest(
+			queues.put({
+				...existing,
+				cachedAt: Date.now(),
+				cards: existing.cards.filter((card) => card.cardId !== input.cardId),
+			}),
+		);
+	}
+	await committed;
 	return full;
 }
 
@@ -137,38 +194,46 @@ export async function getPendingOps(): Promise<QueuedReviewOp[]> {
 export async function setOpSyncing(clientOperationId: string): Promise<void> {
 	const db = await getDb();
 	const tx = db.transaction("reviewOps", "readwrite");
+	const committed = waitForTransaction(tx);
 	const store = tx.objectStore("reviewOps");
 	const op: QueuedReviewOp | undefined = await idbRequest(store.get(clientOperationId));
 	if (!op) throw new Error(`Op ${clientOperationId} not found`);
 	op.syncStatus = "syncing";
 	await idbRequest(store.put(op));
+	await committed;
 }
 
 export async function deleteOp(clientOperationId: string): Promise<void> {
 	const db = await getDb();
 	const tx = db.transaction("reviewOps", "readwrite");
+	const committed = waitForTransaction(tx);
 	await idbRequest(tx.objectStore("reviewOps").delete(clientOperationId));
+	await committed;
 }
 
 export async function markOpFailed(clientOperationId: string, error: string): Promise<void> {
 	const db = await getDb();
 	const tx = db.transaction("reviewOps", "readwrite");
+	const committed = waitForTransaction(tx);
 	const store = tx.objectStore("reviewOps");
 	const op: QueuedReviewOp | undefined = await idbRequest(store.get(clientOperationId));
 	if (!op) throw new Error(`Op ${clientOperationId} not found`);
 	op.syncStatus = "failed";
 	op.lastError = error;
 	await idbRequest(store.put(op));
+	await committed;
 }
 
 export async function resetOpToPending(clientOperationId: string): Promise<void> {
 	const db = await getDb();
 	const tx = db.transaction("reviewOps", "readwrite");
+	const committed = waitForTransaction(tx);
 	const store = tx.objectStore("reviewOps");
 	const op: QueuedReviewOp | undefined = await idbRequest(store.get(clientOperationId));
 	if (!op) throw new Error(`Op ${clientOperationId} not found`);
 	op.syncStatus = "pending";
 	await idbRequest(store.put(op));
+	await committed;
 }
 
 export async function getAllOps(): Promise<QueuedReviewOp[]> {
@@ -193,7 +258,9 @@ export async function saveReviewQueue(queue: Omit<CachedReviewQueue, "cachedAt">
 		cachedAt: Date.now(),
 	};
 	const tx = db.transaction("reviewQueues", "readwrite");
+	const committed = waitForTransaction(tx);
 	await idbRequest(tx.objectStore("reviewQueues").put(full));
+	await committed;
 }
 
 export async function getReviewQueue(scope: string): Promise<CachedReviewQueue | null> {
@@ -220,12 +287,21 @@ export async function appendReviewQueueCards(
 }
 
 export async function removeCardFromReviewQueue(scope: string, cardId: string): Promise<void> {
-	const existing = await getReviewQueue(scope);
-	if (!existing) return;
-	await saveReviewQueue({
-		...existing,
-		cards: existing.cards.filter((c) => c.cardId !== cardId),
-	});
+	const db = await getDb();
+	const tx = db.transaction("reviewQueues", "readwrite");
+	const committed = waitForTransaction(tx);
+	const store = tx.objectStore("reviewQueues");
+	const existing = (await idbRequest(store.get(scope))) as CachedReviewQueue | undefined;
+	if (existing) {
+		await idbRequest(
+			store.put({
+				...existing,
+				cachedAt: Date.now(),
+				cards: existing.cards.filter((card) => card.cardId !== cardId),
+			}),
+		);
+	}
+	await committed;
 }
 
 // ── Pure Helpers ───────────────────────────────────────────────────

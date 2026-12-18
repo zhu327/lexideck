@@ -26,7 +26,7 @@ import {
 	resetOpToPending,
 	setOpSyncing,
 } from "../pwa/src/offline-review";
-import { getSyncStatus, syncReviewOps } from "../pwa/src/review-sync";
+import { getSyncStatus, retryFailedOps, syncReviewOps } from "../pwa/src/review-sync";
 
 const mockAuthFetch = authFetch as Mock<typeof authFetch>;
 const mockGetPendingOps = getPendingOps as Mock<typeof getPendingOps>;
@@ -108,7 +108,11 @@ describe("syncReviewOps", () => {
 			"/api/review/submit",
 			expect.objectContaining({
 				method: "POST",
-				body: JSON.stringify({ cardId: "card-a", rating: 3 }),
+				body: JSON.stringify({
+					cardId: "card-a",
+					rating: 3,
+					clientOperationId: "op-a",
+				}),
 			}),
 		);
 	});
@@ -261,6 +265,24 @@ describe("getSyncStatus", () => {
 		const status = await getSyncStatus();
 
 		expect(status.pendingCount).toBe(2);
+		expect(status.failedCount).toBe(2);
 		expect(status.lastError).toBe("recent error");
+	});
+});
+
+describe("retryFailedOps", () => {
+	it("moves every failed operation back to pending", async () => {
+		mockGetAllOps.mockResolvedValue([
+			makeOp({ clientOperationId: "op-ok", syncStatus: "pending" }),
+			makeOp({ clientOperationId: "op-failed-1", syncStatus: "failed", lastError: "x" }),
+			makeOp({ clientOperationId: "op-failed-2", syncStatus: "failed", lastError: "y" }),
+		]);
+		mockResetOpToPending.mockResolvedValue(undefined);
+
+		const count = await retryFailedOps();
+
+		expect(count).toBe(2);
+		expect(mockResetOpToPending).toHaveBeenNthCalledWith(1, "op-failed-1");
+		expect(mockResetOpToPending).toHaveBeenNthCalledWith(2, "op-failed-2");
 	});
 });

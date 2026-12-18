@@ -1837,7 +1837,9 @@ button:disabled:active {
 		white-space: normal;
 	}
 
-	.search-known-btn {
+	/* Keep the detail-sheet action available on phones; only hide the crowded
+	   row-level button. */
+	.search-row .search-known-btn {
 		display: none;
 	}
 
@@ -2482,6 +2484,54 @@ nav.tabs a {
 	margin-top: var(--space-xs);
 	color: var(--error);
 	font-size: 13px;
+}
+
+/* ── Confirmation dialog ──────────────────────────────── */
+
+.confirm-modal-message {
+	margin: 0 0 var(--space-xl);
+	color: var(--ink-secondary);
+	font-size: var(--text-base);
+	line-height: 1.55;
+	white-space: pre-line;
+}
+
+.confirm-modal-actions {
+	justify-content: flex-end;
+}
+
+/* ── Persistent rating error (keeps the buttons usable) ── */
+
+.rating-error {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-sm);
+	margin: var(--space-sm) var(--space-lg);
+	padding: var(--space-sm) var(--space-md);
+	border: 1px solid rgba(184, 66, 51, 0.35);
+	border-radius: var(--radius-sm);
+	background: var(--error-soft);
+	color: var(--error);
+	font-size: var(--text-sm);
+	text-align: center;
+}
+
+/* ── Deck filter is scoped to Review ──────────────────── */
+
+.deck-filter {
+	display: inline-flex;
+	align-items: center;
+}
+
+body:not([data-route="review"]) .deck-filter {
+	display: none;
+}
+
+button.confirm-danger {
+	background: var(--error);
+	color: var(--on-dark);
 }
 
 /* ── Search rows are keyboard-activatable ─────────────── */

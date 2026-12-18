@@ -540,4 +540,95 @@ describe("submitReview", () => {
 		const headers = init?.headers as Headers;
 		expect(headers.get("Authorization")).toBe("Bearer test-key-123");
 	});
+
+	it("11. queues a failed submission under the same clientOperationId it sent to the server", async () => {
+		stubIndexedDbV2();
+		vi.stubGlobal("navigator", { onLine: true });
+		const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+			async () => new Response(null, { status: 503 }),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+
+		const { submitReview } = await import("../pwa/src/api");
+		const { getPendingOps } = await import("../pwa/src/offline-review");
+		const result = await submitReview("card-1", 3, "all");
+		expect(result.queued).toBe(true);
+
+		const sent = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+			clientOperationId: string;
+		};
+		const ops = await getPendingOps();
+		expect(ops).toHaveLength(1);
+		expect(sent.clientOperationId).toBe(ops[0].clientOperationId);
+	});
+
+	it("removes a card from the cached review queue after a successful online submission", async () => {
+		stubIndexedDbV2();
+		vi.stubGlobal("navigator", { onLine: true });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ due: 123456 }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					}),
+			),
+		);
+
+		const { submitReview } = await import("../pwa/src/api");
+		const { getReviewQueue, saveReviewQueue } = await import("../pwa/src/offline-review");
+		await saveReviewQueue({
+			scope: "all",
+			serviceDate: "2026-06-29",
+			total: 2,
+			cards: [
+				{
+					cardId: "card-1",
+					noteId: "note-1",
+					deckName: "Default",
+					modelName: "Basic",
+					fields: { Front: "hello", Back: "world" },
+					tags: [],
+					state: 2,
+					due: Date.now(),
+				},
+				{
+					cardId: "card-2",
+					noteId: "note-2",
+					deckName: "Default",
+					modelName: "Basic",
+					fields: { Front: "bye", Back: "world" },
+					tags: [],
+					state: 2,
+					due: Date.now(),
+				},
+			],
+		});
+
+		await submitReview("card-1", 3, "all");
+
+		const queue = await getReviewQueue("all");
+		expect(queue?.cards.map((card) => card.cardId)).toEqual(["card-2"]);
+	});
+
+	it("12. ignores a stale service-worker cached due response instead of overwriting the offline queue", async () => {
+		vi.stubGlobal("navigator", { onLine: true });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ cards: [], total: 1 }), {
+						status: 200,
+						headers: {
+							"content-type": "application/json",
+							"X-Served-From": "cache",
+						},
+					}),
+			),
+		);
+
+		const { fetchDue } = await import("../pwa/src/api");
+		await expect(fetchDue(null, 50)).rejects.toThrow("unavailable offline");
+	});
 });

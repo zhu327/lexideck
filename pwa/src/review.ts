@@ -4,12 +4,13 @@ import {
 	buildCardHTML,
 	disableButtons,
 	displayEnrichment,
+	enableButtons,
 	renderCardFields,
 	renderRatings,
 	showCompletionPage,
 	showIntervalFeedback,
 } from "./card-renderer";
-import { setHtml } from "./dom";
+import { escapeHtml, setHtml } from "./dom";
 import { openEditModal } from "./edit-modal";
 import { setupEnrichButton } from "./enrichment-panel";
 import { renderFields } from "./fields";
@@ -18,13 +19,13 @@ import { haptic } from "./haptics";
 import { errorMessage, type Rating } from "./helpers";
 import { registerShortcuts } from "./keyboard";
 import {
-	batchErrorMessage,
 	createSession,
 	loadInitialBatch,
 	loadNextBatch,
+	ReviewBatchError,
 	type ReviewSession,
 } from "./review-session";
-import { getSyncStatus, PENDING_CHANGED_EVENT, syncReviewOps } from "./review-sync";
+import { getSyncStatus, PENDING_CHANGED_EVENT, retryFailedOps, syncReviewOps } from "./review-sync";
 import { speak, speakIfEnabled, stopSpeaking } from "./tts";
 import { showToast } from "./ui";
 
@@ -67,15 +68,11 @@ export async function renderReview(root: HTMLElement): Promise<void> {
 				</div>
 				<span class="visually-hidden">Loading cards…</span>
 			</div>
-			<div id="load-more-wrap" hidden>
-				<button id="load-more-btn" class="secondary" type="button">Load more reviews</button>
-			</div>
 		</div>
 	`;
 
 	const cardArea = root.querySelector("#review-card");
-	const loadMoreWrap = root.querySelector("#load-more-wrap");
-	if (!(cardArea instanceof HTMLElement) || !(loadMoreWrap instanceof HTMLElement)) return;
+	if (!(cardArea instanceof HTMLElement)) return;
 
 	// Cleanup any bindings from a previous renderReview call (or a stale route)
 	cleanupReview();
@@ -99,10 +96,17 @@ export async function renderReview(root: HTMLElement): Promise<void> {
 
 		const syncStatusEl = root.querySelector("#sync-status");
 		if (syncStatusEl instanceof HTMLElement) {
-			const status = await getSyncStatus();
+			let status: Awaited<ReturnType<typeof getSyncStatus>> = { pendingCount: 0, failedCount: 0 };
+			let storageUnavailable = false;
+			try {
+				status = await getSyncStatus();
+			} catch {
+				storageUnavailable = true;
+			}
 			renderSyncStatus(syncStatusEl, {
 				...status,
 				offline: session.offlineCached || !navigator.onLine,
+				storageUnavailable,
 			});
 		}
 
@@ -111,7 +115,7 @@ export async function renderReview(root: HTMLElement): Promise<void> {
 			return;
 		}
 
-		await showCard(cardArea, loadMoreWrap, session, 0);
+		await showCard(cardArea, session, 0);
 	} catch (err) {
 		showErrorState(cardArea, errorMessage(err), () => {
 			renderReview(root);
@@ -136,6 +140,27 @@ function showErrorState(area: HTMLElement, message: string, onRetry: () => void)
 	if (retryBtn instanceof HTMLButtonElement) {
 		retryBtn.addEventListener("click", onRetry);
 	}
+	area.innerHTML = "";
+	area.appendChild(block);
+}
+
+/** End-of-batch load failure — never misreport this as session completion. */
+function showBatchError(area: HTMLElement, err: ReviewBatchError, onRetry: () => void): void {
+	const block = document.createElement("div");
+	block.className = "state-block";
+	block.setAttribute("role", "alert");
+	block.innerHTML = `
+		<div class="state-icon" aria-hidden="true">${err.kind === "offline" ? "📴" : "📡"}</div>
+		<div class="state-title">${
+			err.kind === "offline" ? "More cards need a connection" : "Couldn't load more cards"
+		}</div>
+		<p class="state-hint"></p>
+		<button id="review-batch-retry-btn" class="secondary" type="button">Try again</button>
+	`;
+	const hint = block.querySelector(".state-hint");
+	if (hint instanceof HTMLElement) hint.textContent = err.message;
+	const retryBtn = block.querySelector("#review-batch-retry-btn");
+	if (retryBtn instanceof HTMLButtonElement) retryBtn.addEventListener("click", onRetry);
 	area.innerHTML = "";
 	area.appendChild(block);
 }
@@ -168,12 +193,37 @@ function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function showCard(
+function clearRatingError(area: HTMLElement): void {
+	area.querySelector(".rating-error")?.remove();
+}
+
+/** Show a persistent submission error without replacing the rating buttons. */
+function showRatingError(
 	area: HTMLElement,
-	loadMoreWrap: HTMLElement,
-	session: ReviewSession,
-	index: number,
-): Promise<void> {
+	message: string,
+	action?: { label: string; onClick: () => void },
+): void {
+	clearRatingError(area);
+	const el = document.createElement("div");
+	el.className = "rating-error";
+	el.setAttribute("role", "alert");
+	const text = document.createElement("span");
+	text.textContent = message;
+	el.appendChild(text);
+	if (action) {
+		const btn = document.createElement("button");
+		btn.type = "button";
+		btn.className = "link-btn";
+		btn.textContent = action.label;
+		btn.addEventListener("click", action.onClick);
+		el.appendChild(btn);
+	}
+	const ratings = area.querySelector("#ratings");
+	if (ratings?.parentElement) ratings.parentElement.insertBefore(el, ratings);
+	else area.appendChild(el);
+}
+
+async function showCard(area: HTMLElement, session: ReviewSession, index: number): Promise<void> {
 	// Cleanup previous keyboard bindings before rendering new card
 	if (session.cleanupKeys) {
 		session.cleanupKeys();
@@ -194,18 +244,20 @@ async function showCard(
 	}
 
 	if (index >= session.cards.length) {
-		// End of current batch — try loading more
+		// End of current batch — try loading more. A load failure is NOT completion.
 		try {
 			const nextCards = await loadNextBatch(session);
 			if (nextCards === null) {
-				showCompletionPage(area, session.total, session.onComplete ?? (() => {}));
-				loadMoreWrap.hidden = true;
+				showCompletionPage(area, session.reviewedCount, session.onComplete ?? (() => {}));
 				return;
 			}
 			index = 0;
 		} catch (err) {
-			area.textContent = batchErrorMessage(err, "Failed to load more");
-			loadMoreWrap.hidden = true;
+			const batchErr =
+				err instanceof ReviewBatchError ? err : new ReviewBatchError("server", errorMessage(err));
+			showBatchError(area, batchErr, () => {
+				void showCard(area, session, session.cards.length);
+			});
 			return;
 		}
 	}
@@ -222,7 +274,7 @@ async function showCard(
 	area.innerHTML = buildCardHTML();
 	area.classList.add("card-enter");
 	setTimeout(() => area.classList.remove("card-enter"), 260);
-	renderCardFields(area, card, index, session.offset, session.cards.length, session.total);
+	renderCardFields(area, card, session.reviewedCount + index + 1, session.total);
 
 	const ttsBtn = area.querySelector("#tts-btn");
 	const flipBtn = area.querySelector("#flip-btn");
@@ -235,12 +287,35 @@ async function showCard(
 	let flipped = false;
 	let ratingSubmitted = false;
 
+	const refreshFromServer = async (): Promise<void> => {
+		clearRatingError(area);
+		try {
+			await loadInitialBatch(session);
+			const dueChip = document.querySelector("#review-due");
+			if (dueChip instanceof HTMLElement) {
+				dueChip.hidden = false;
+				dueChip.dataset.state = session.total > 0 ? "due" : "clear";
+				dueChip.textContent = session.total > 0 ? `${session.total} due` : "All clear";
+			}
+			if (session.cards.length === 0) showEmptyState(area);
+			else await showCard(area, session, 0);
+		} catch (refreshErr) {
+			showRatingError(area, `Refresh failed: ${errorMessage(refreshErr)}`, {
+				label: "Try again",
+				onClick: () => void refreshFromServer(),
+			});
+		}
+	};
+
 	async function submitRating(rating: Rating) {
 		if (ratingSubmitted) return;
 		ratingSubmitted = true;
+		clearRatingError(area);
 		disableButtons(ratingsEl);
 		try {
 			const result = await submitReview(card.cardId, rating, session.scope);
+			session.reviewedCount += 1;
+			adjustCachedDueTotal(-1);
 			if (result.queued) {
 				haptic([8, 40, 8]);
 				// Keep the card on screen and confirm via the global snackbar instead
@@ -250,45 +325,46 @@ async function showCard(
 					tone: "warning",
 					message:
 						result.queuedReason === "server-error"
-							? "Server unavailable — review saved offline."
-							: "Saved offline — will sync when you're back online.",
+							? "Server unavailable — saved on this device. Syncs while this app is open online."
+							: "Saved on this device — syncs while this app is open online.",
 				});
 				if (typeof window !== "undefined") {
 					window.dispatchEvent(new Event(PENDING_CHANGED_EVENT));
 				}
 				const syncStatusEl = document.querySelector("#sync-status");
 				if (syncStatusEl instanceof HTMLElement) {
-					const status = await getSyncStatus();
-					renderSyncStatus(syncStatusEl, { ...status, offline: !navigator.onLine });
+					try {
+						const status = await getSyncStatus();
+						renderSyncStatus(syncStatusEl, { ...status, offline: !navigator.onLine });
+					} catch {
+						renderSyncStatus(syncStatusEl, {
+							pendingCount: 0,
+							failedCount: 0,
+							offline: !navigator.onLine,
+							storageUnavailable: true,
+						});
+					}
 				}
 				await delay(200);
-				await showCard(area, loadMoreWrap, session, index + 1);
+				await showCard(area, session, index + 1);
 			} else {
-				adjustCachedDueTotal(-1);
 				showIntervalFeedback(area, result.due);
 				await delay(420);
-				await showCard(area, loadMoreWrap, session, index + 1);
+				await showCard(area, session, index + 1);
 			}
 		} catch (err) {
 			ratingSubmitted = false;
-			if (err instanceof ReviewSubmitError) {
-				if (ratingsEl instanceof HTMLElement) {
-					if (err.kind === "server-priority") {
-						ratingsEl.textContent = "Card state changed on server. Refreshing...";
-						try {
-							await loadInitialBatch(session);
-							await showCard(area, loadMoreWrap, session, 0);
-						} catch {
-							ratingsEl.textContent = "Refresh failed. Please try again.";
-						}
-					} else {
-						ratingsEl.textContent = err.message;
-					}
-				}
+			enableButtons(ratingsEl);
+			if (err instanceof ReviewSubmitError && err.kind === "server-priority") {
+				showRatingError(area, "Card state changed on server. Refresh before rating again.", {
+					label: "Refresh",
+					onClick: () => void refreshFromServer(),
+				});
 			} else {
-				if (ratingsEl instanceof HTMLElement) {
-					ratingsEl.textContent = `Submit failed: ${errorMessage(err)}`;
-				}
+				showRatingError(
+					area,
+					err instanceof ReviewSubmitError ? err.message : `Submit failed: ${errorMessage(err)}`,
+				);
 			}
 		}
 	}
@@ -449,8 +525,10 @@ async function showCard(
 
 	if (editBtn instanceof HTMLButtonElement) {
 		editBtn.addEventListener("click", () => {
-			openEditModal(card, (newFields) => {
-				session.cards[index] = { ...card, fields: newFields };
+			// Always edit the latest saved fields, not the original card object.
+			const latest = session.cards[index] ?? card;
+			openEditModal(latest, (newFields) => {
+				session.cards[index] = { ...latest, fields: newFields };
 				// Re-render card display with updated fields
 				const updatedKeys = Object.keys(newFields);
 				setHtml(area, ".card-word", newFields[updatedKeys[0] ?? ""] ?? "");
@@ -464,39 +542,28 @@ async function showCard(
 			session.enrichmentCache.set(card.noteId, enrichment);
 		});
 	}
-
-	// Show "Load more" at end of batch
-	loadMoreWrap.hidden = index < session.cards.length - 1;
-
-	const loadMoreBtn = loadMoreWrap.querySelector("#load-more-btn");
-	if (loadMoreBtn instanceof HTMLButtonElement) {
-		loadMoreBtn.replaceWith(loadMoreBtn.cloneNode(true));
-		const newBtn = loadMoreWrap.querySelector("#load-more-btn");
-		if (newBtn instanceof HTMLButtonElement) {
-			newBtn.addEventListener("click", async () => {
-				newBtn.disabled = true;
-				newBtn.textContent = "Loading…";
-				try {
-					await showCard(area, loadMoreWrap, session, session.cards.length);
-				} catch (err) {
-					area.textContent = `Failed to load: ${errorMessage(err)}`;
-				}
-				newBtn.disabled = false;
-				newBtn.textContent = "Load more reviews";
-			});
-		}
-	}
 }
 
-function renderSyncStatus(
-	el: HTMLElement,
-	status: { pendingCount: number; offline: boolean; lastError?: string },
-): void {
-	if (status.lastError) {
-		el.innerHTML = `<span class="sync-error">Sync failed — <button id="sync-retry-btn" class="link-btn" type="button">tap to retry</button></span>`;
+interface SyncStatusInput {
+	pendingCount: number;
+	failedCount: number;
+	offline: boolean;
+	lastError?: string;
+	storageUnavailable?: boolean;
+}
+
+function renderSyncStatus(el: HTMLElement, status: SyncStatusInput): void {
+	if (status.storageUnavailable) {
+		el.textContent = "Offline saving unavailable — ratings only work while online.";
+	} else if (status.failedCount > 0) {
+		const pending = status.pendingCount > 0 ? ` · ${status.pendingCount} pending` : "";
+		const detail = status.lastError ? ` (${escapeHtml(status.lastError)})` : "";
+		el.innerHTML = `<span class="sync-error">${status.failedCount} review${
+			status.failedCount > 1 ? "s" : ""
+		} couldn't sync${detail}. <button id="sync-retry-btn" class="link-btn" type="button">Retry</button>${pending}</span>`;
 		const retryBtn = el.querySelector("#sync-retry-btn");
 		if (retryBtn instanceof HTMLButtonElement) {
-			retryBtn.addEventListener("click", () => triggerSync(el));
+			retryBtn.addEventListener("click", () => void triggerSync(el));
 		}
 	} else if (status.offline) {
 		el.textContent = "Offline — using cached cards";
@@ -508,7 +575,17 @@ function renderSyncStatus(
 }
 
 async function triggerSync(statusEl: HTMLElement): Promise<void> {
-	await syncReviewOps();
-	const status = await getSyncStatus();
-	renderSyncStatus(statusEl, { ...status, offline: !navigator.onLine });
+	try {
+		await retryFailedOps();
+		await syncReviewOps();
+		const status = await getSyncStatus();
+		renderSyncStatus(statusEl, { ...status, offline: !navigator.onLine });
+	} catch (err) {
+		statusEl.innerHTML = `<span class="sync-error">Sync failed: ${escapeHtml(
+			errorMessage(err),
+		)}. <button id="sync-retry-btn" class="link-btn" type="button">Try again</button></span>`;
+		statusEl.querySelector("#sync-retry-btn")?.addEventListener("click", () => {
+			void triggerSync(statusEl);
+		});
+	}
 }

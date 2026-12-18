@@ -175,6 +175,96 @@ describe("review API", () => {
 		expect(res.status).toBe(404);
 	});
 
+	it("replaying the same clientOperationId applies the review only once", async () => {
+		await seedNote("note-idem", { fields: { Front: "Q-idem", Back: "A-idem" } });
+		await seedCard("card-idem", "note-idem", { state: 0, due: Date.now() });
+		const body = {
+			cardId: "card-idem",
+			rating: 3,
+			clientOperationId: "op-idempotent-1",
+		};
+
+		const first = await makeApp().fetch(postJson("http://localhost/api/review/submit", body), env);
+		const second = await makeApp().fetch(postJson("http://localhost/api/review/submit", body), env);
+
+		expect(first.status).toBe(200);
+		expect(second.status).toBe(200);
+		const firstBody = (await first.json()) as { due: number };
+		const secondBody = (await second.json()) as { due: number; replayed?: boolean };
+		expect(secondBody.due).toBe(firstBody.due);
+		expect(secondBody.replayed).toBe(true);
+
+		const logs = await env.DB.prepare("SELECT COUNT(*) AS count FROM revlog WHERE card_id = ?")
+			.bind("card-idem")
+			.first<{ count: number }>();
+		expect(logs?.count).toBe(1);
+		const ops = await env.DB.prepare(
+			"SELECT COUNT(*) AS count FROM review_operations WHERE client_operation_id = ?",
+		)
+			.bind("op-idempotent-1")
+			.first<{ count: number }>();
+		expect(ops?.count).toBe(1);
+	});
+
+	it("concurrent replays of the same clientOperationId still apply only once", async () => {
+		await seedNote("note-idem-concurrent", { fields: { Front: "Q-c", Back: "A-c" } });
+		await seedCard("card-idem-concurrent", "note-idem-concurrent", {
+			state: 0,
+			due: Date.now(),
+		});
+		const body = {
+			cardId: "card-idem-concurrent",
+			rating: 3,
+			clientOperationId: "op-idempotent-concurrent",
+		};
+		const app = makeApp();
+		const responses = await Promise.all([
+			app.fetch(postJson("http://localhost/api/review/submit", body), env),
+			app.fetch(postJson("http://localhost/api/review/submit", body), env),
+		]);
+
+		expect(responses.map((res) => res.status)).toEqual([200, 200]);
+		const bodies = (await Promise.all(responses.map((res) => res.json()))) as Array<{
+			due: number;
+		}>;
+		expect(bodies[0].due).toBe(bodies[1].due);
+		const logs = await env.DB.prepare("SELECT COUNT(*) AS count FROM revlog WHERE card_id = ?")
+			.bind("card-idem-concurrent")
+			.first<{ count: number }>();
+		expect(logs?.count).toBe(1);
+	});
+
+	it("rejects reusing a clientOperationId for a different card or rating", async () => {
+		await seedNote("note-idem-a", { fields: { Front: "A", Back: "a" } });
+		await seedCard("card-idem-a", "note-idem-a", { state: 0, due: Date.now() });
+		await seedNote("note-idem-b", { fields: { Front: "B", Back: "b" } });
+		await seedCard("card-idem-b", "note-idem-b", { state: 0, due: Date.now() });
+
+		const first = await makeApp().fetch(
+			postJson("http://localhost/api/review/submit", {
+				cardId: "card-idem-a",
+				rating: 3,
+				clientOperationId: "op-idempotent-conflict",
+			}),
+			env,
+		);
+		expect(first.status).toBe(200);
+
+		const second = await makeApp().fetch(
+			postJson("http://localhost/api/review/submit", {
+				cardId: "card-idem-b",
+				rating: 3,
+				clientOperationId: "op-idempotent-conflict",
+			}),
+			env,
+		);
+		expect(second.status).toBe(409);
+		const logs = await env.DB.prepare("SELECT COUNT(*) AS count FROM revlog WHERE card_id = ?")
+			.bind("card-idem-b")
+			.first<{ count: number }>();
+		expect(logs?.count).toBe(0);
+	});
+
 	it("GET /api/review/due?limit=abc returns 200 with an array (no 500)", async () => {
 		const res = await makeApp().fetch(
 			new Request("http://localhost/api/review/due?limit=abc"),
